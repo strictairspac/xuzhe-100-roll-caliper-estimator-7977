@@ -1,14 +1,26 @@
-import { meta } from './workspace'
+import config from '../../brief.json'
 import type { State } from './types'
 
+const meta = config
 const key = meta.slug + ':workspace:v1'
+
+function normalizeState(data: Partial<State> | null | undefined): State | undefined {
+  if (!data || !Array.isArray(data.items) || !Array.isArray(data.runs) || !Array.isArray(data.handoffs)) return
+  const role = ['operator', 'reviewer', 'reader'].includes(data.role as string) ? (data.role as State['role']) : 'operator'
+  return {
+    items: data.items,
+    runs: data.runs,
+    handoffs: data.handoffs,
+    role,
+    measurements: Array.isArray(data.measurements) ? data.measurements : [],
+    batchEvents: Array.isArray(data.batchEvents) ? data.batchEvents : [],
+  }
+}
 
 export function readState(): State | undefined {
   try {
     const data = JSON.parse(localStorage.getItem(key) ?? 'null')
-    if (!data || !Array.isArray(data.items) || !Array.isArray(data.runs) || !Array.isArray(data.handoffs)) return
-    if (!['operator', 'reviewer', 'reader'].includes(data.role)) return
-    return data
+    return normalizeState(data)
   } catch {
     return undefined
   }

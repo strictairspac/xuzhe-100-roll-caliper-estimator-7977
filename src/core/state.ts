@@ -1,12 +1,23 @@
 import { fields, seedRecords } from '../domain/records'
 import { controls } from '../domain/controls'
+import { BATCH, reconcileBatch } from '../domain/batch'
 import { readState, writeState } from './storage'
 import { evaluate } from '../domain/analysis'
 import { validateFields } from './validation'
-import type { Item, Parameters, Role, Snapshot, State } from './types'
+import type { BatchImportEvent, BatchMeasurementRecord, Item, Parameters, Role, Snapshot, State } from './types'
+
+export type BatchImportResult = { error: string; added: number; total: number; rerun: boolean }
 
 export function createWorkspace() {
-  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
+  const defaultState: State = {
+    items: structuredClone(seedRecords),
+    runs: [],
+    handoffs: [],
+    role: 'operator',
+    measurements: [],
+    batchEvents: [],
+  }
+  let current: State = readState() ?? defaultState
   const observers = new Set<() => void>()
 
   function commit(next: State) {
@@ -37,6 +48,34 @@ export function createWorkspace() {
     remove(id: string) {
       if (current.role !== 'operator') return '当前身份仅可查看原始记录。'
       return commit({ ...current, items: current.items.filter(item => item.id !== id) })
+    },
+    // 合批导入：纯引擎对固定 24 行做裁决，有效量测以「批次号:卷号」为稳定键入库。
+    // 同批重跑时键已存在，只追加运行记录，不新增有效量测。
+    importBatch(): BatchImportResult {
+      const fail = (error: string): BatchImportResult => ({ error, added: 0, total: 0, rerun: false })
+      if (current.role === 'reader') return fail('访客仅可查看合批结果，导入请切换到录入员。')
+      if (current.role !== 'operator') return fail('批次导入属于录入工作，请切换到录入员后执行。')
+      const result = reconcileBatch()
+      const now = new Date().toISOString()
+      const knownKeys = new Set(current.measurements.map(measurement => measurement.key))
+      const addedRecords: BatchMeasurementRecord[] = result.measurements
+        .filter(measurement => !knownKeys.has(measurement.key))
+        .map(measurement => ({ ...measurement, importedAt: now }))
+      const event: BatchImportEvent = {
+        id: crypto.randomUUID(),
+        batchId: BATCH.batchId,
+        at: now,
+        added: addedRecords.length,
+        existing: result.measurements.length - addedRecords.length,
+      }
+      const next: State = {
+        ...current,
+        measurements: [...current.measurements, ...addedRecords],
+        batchEvents: [event, ...current.batchEvents],
+      }
+      const error = commit(next)
+      if (error) return fail(error)
+      return { error: '', added: addedRecords.length, total: result.measurements.length, rerun: addedRecords.length === 0 }
     },
     run(parameters: Parameters, scenario: string, selected: string[]) {
       if (current.role === 'reader') return '访客仅可查看已有结论。'
